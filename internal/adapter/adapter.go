@@ -52,6 +52,10 @@ type Restorable interface {
 	RestoreEnv(ctx context.Context, h EnvHandle, s StateRef) error
 }
 
+type Snapshotable interface {
+	Snapshot(ctx context.Context, h EnvHandle, id string) (StateRef, error)
+}
+
 type DatabaseAdapter interface {
 	Name() string
 	CreateEnv(ctx context.Context, s EnvSpec) (EnvHandle, error)

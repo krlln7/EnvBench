@@ -1,0 +1,17 @@
+id: s6-docker
+adapter: docker
+state:
+  logical_id: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  kind: dump
+  locator: "scenarios/test_dump.sql"
+config:
+  db_version: "17"
+  resources: {cpu: 2, ram_gb: 4}
+  mode: cold
+  isolation: shared_kernel
+  timeout_s: 180
+scenario:
+  name: "s6"
+  params:
+    k: 5
+repeats: 1

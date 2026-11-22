@@ -1,0 +1,1 @@
+CREATE INDEX idx_test_status ON _test (status);

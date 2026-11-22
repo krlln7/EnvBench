@@ -1,0 +1,1 @@
+ALTER TABLE _test ADD COLUMN status TEXT DEFAULT 'active';

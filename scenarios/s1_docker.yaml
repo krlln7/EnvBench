@@ -1,0 +1,16 @@
+id: s1-docker
+adapter: docker
+state:
+  logical_id: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  kind: empty
+  locator: ""
+config:
+  db_version: "17"
+  resources: {cpu: 2, ram_gb: 4}
+  mode: cold
+  isolation: shared_kernel
+  timeout_s: 120
+scenario:
+  name: "s1"
+  params: {}
+repeats: 1

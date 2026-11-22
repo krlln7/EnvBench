@@ -29,7 +29,7 @@ func main() {
 
 	e := &engine.Engine{Adapter: ad}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute) //move to config?
 	defer cancel()
 
 	res, err := scenario.Run(ctx, e, sc)

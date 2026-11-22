@@ -47,12 +47,13 @@ func (e *Engine) ExecSQL(ctx context.Context, dsn, sqlText string) error {
 	return err
 }
 
-func (e *Engine) SetupState(ctx context.Context, dsn string, s adapter.StateRef) error {
+func (e *Engine) SetupState(ctx context.Context, dsn string, s adapter.StateRef) (time.Duration, error) {
 	if s.Kind == "empty" {
-		return nil
+		return 0, nil
 	}
+	t0 := time.Now()
 	if s.Kind == "dump" {
-		return execFile(ctx, dsn, s.Locator)
+		return time.Since(t0), execFile(ctx, dsn, s.Locator)
 	}
-	return fmt.Errorf("unsupported state kind: %s", s.Kind)
+	return 0, fmt.Errorf("unsupported state kind: %s", s.Kind)
 }

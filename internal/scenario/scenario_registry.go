@@ -27,7 +27,13 @@ func Run(ctx context.Context, e *engine.Engine, sc Scenario) (result.Result, err
 	if !ok {
 		return result.Result{}, fmt.Errorf("unknown scenario kind %q (registered: %v)", sc.Run.Kind, Names())
 	}
-	return fn(ctx, e, sc.ToEnvSpec(), sc.Run.Params)
+	res, err := fn(ctx, e, sc.ToEnvSpec(), sc.Run.Params)
+	if err != nil {
+		return res, err
+	}
+	res.ScenarioID = sc.ID
+	res.Adapter = sc.Adapter
+	return res, nil
 }
 
 func Names() []string {

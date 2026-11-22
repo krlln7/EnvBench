@@ -3,7 +3,6 @@ package checker
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os/exec"
@@ -60,9 +59,13 @@ func checkSchema(ctx context.Context, a, b string) (Level, error) {
 	if err != nil {
 		return Level{}, err
 	}
+
 	na := normalizeSchema(da)
 	nb := normalizeSchema(db)
-	if na == nb {
+
+	ha := sha256.Sum256([]byte(na))
+	hb := sha256.Sum256([]byte(nb))
+	if ha == hb {
 		return Level{Status: "ok"}, nil
 	}
 	return Level{Status: "diff", Diffs: diffLines(na, nb)}, nil
@@ -86,18 +89,30 @@ func normalizeSchema(s string) string {
 		if l == "" || strings.HasPrefix(l, "--") {
 			continue
 		}
+		if strings.HasPrefix(l, `\restrict`) || strings.HasPrefix(l, `\unrestrict`) {
+			continue
+		}
 		lines = append(lines, l)
 	}
 	sort.Strings(lines)
-	h := sha256.Sum256([]byte(strings.Join(lines, "\n")))
-	return hex.EncodeToString(h[:])
+	return strings.Join(lines, "\n")
 }
 
 func diffLines(a, b string) []string {
 	if a == b {
 		return nil
 	}
-	return []string{fmt.Sprintf("schema hash differs: env=%s ref=%s", a[:12], b[:12])}
+	la, lb := strings.Split(a, "\n"), strings.Split(b, "\n")
+	var diffs []string
+	for i := 0; i < len(la) && i < len(lb) && len(diffs) < 20; i++ {
+		if la[i] != lb[i] {
+			diffs = append(diffs, fmt.Sprintf("line %d: env=%q ref=%q", i, la[i], lb[i]))
+		}
+	}
+	if len(diffs) == 0 {
+		diffs = append(diffs, fmt.Sprintf("length differs: env=%d ref=%d", len(la), len(lb)))
+	}
+	return diffs
 }
 
 func checkService(ctx context.Context, a, b string) (Level, error) {

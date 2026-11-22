@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"time"
 
 	"envbench/internal/adapter"
@@ -95,4 +98,17 @@ func (a *Adapter) CreateEnv(ctx context.Context, spec adapter.EnvSpec) (adapter.
 func (a *Adapter) DeleteEnv(ctx context.Context, h adapter.EnvHandle) error {
 	_, _ = a.cli.ContainerRemove(ctx, h.ID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
 	return nil
+}
+
+func (a *Adapter) Snapshot(ctx context.Context, h adapter.EnvHandle, id string) (adapter.StateRef, error) {
+	dir := "/tmp/envbench"
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return adapter.StateRef{}, err
+	}
+	path := filepath.Join(dir, fmt.Sprintf("snapshot_%s.sql", id))
+	cmd := exec.CommandContext(ctx, "pg_dump", "--no-owner", "--no-privileges", h.ConnectionString, "-f", path)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return adapter.StateRef{}, fmt.Errorf("pg_dump: %w: %s", err, out)
+	}
+	return adapter.StateRef{ID: id, Kind: "dump", Locator: path}, nil
 }

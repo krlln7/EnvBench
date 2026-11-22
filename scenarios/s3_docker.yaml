@@ -1,0 +1,17 @@
+id: s3-docker
+adapter: docker
+state:
+  logical_id: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  kind: dump
+  locator: "scenarios/test_dump.sql"
+config:
+  db_version: "17"
+  resources: {cpu: 1, ram_gb: 2}
+  mode: cold
+  isolation: shared_kernel
+  timeout_s: 180
+scenario:
+  name: "s3"
+  params:
+    ns: [1, 4] 
+repeats: 1
