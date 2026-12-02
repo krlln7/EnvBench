@@ -3,8 +3,10 @@ package checker
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash"
 	"os/exec"
 	"sort"
 	"strings"
@@ -35,7 +37,15 @@ func EqEnv(ctx context.Context, envDSN, referenceDSN string) (Report, error) {
 		rep.Verdict = "not_equivalent"
 	}
 
-	// needs L2
+	// L2
+	l2, err := checkData(ctx, envDSN, referenceDSN)
+	if err != nil {
+		return rep, err
+	}
+	rep.Levels["L2"] = l2
+	if l2.Status != "ok" {
+		rep.Verdict = "not_equivalent"
+	}
 
 	// L3
 	l3, err := checkService(ctx, envDSN, referenceDSN)
@@ -49,6 +59,8 @@ func EqEnv(ctx context.Context, envDSN, referenceDSN string) (Report, error) {
 
 	return rep, nil
 }
+
+// L1
 
 func checkSchema(ctx context.Context, a, b string) (Level, error) {
 	da, err := dumpSchema(ctx, a)
@@ -115,6 +127,121 @@ func diffLines(a, b string) []string {
 	return diffs
 }
 
+// L2
+
+type tableFingerprint struct {
+	Rows int64
+	Hash string
+}
+
+func checkData(ctx context.Context, a, b string) (Level, error) {
+	left, err := dataSnapshot(ctx, a)
+	if err != nil {
+		return Level{}, fmt.Errorf("snapshot environment data: %w", err)
+	}
+	right, err := dataSnapshot(ctx, b)
+	if err != nil {
+		return Level{}, fmt.Errorf("snapshot reference data: %w", err)
+	}
+
+	allNames := make(map[string]struct{}, len(left)+len(right))
+	for name := range left {
+		allNames[name] = struct{}{}
+	}
+	for name := range right {
+		allNames[name] = struct{}{}
+	}
+	names := make([]string, 0, len(allNames))
+	for name := range allNames {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	var diffs []string
+	for _, name := range names {
+		x, xok := left[name]
+		y, yok := right[name]
+		if !xok || !yok || x.Rows != y.Rows || x.Hash != y.Hash {
+			diffs = append(diffs, fmt.Sprintf("table %s: env(rows=%d, hash=%s) ref(rows=%d, hash=%s)", name, x.Rows, x.Hash, y.Rows, y.Hash))
+		}
+	}
+	if len(diffs) == 0 {
+		return Level{Status: "ok"}, nil
+	}
+	return Level{Status: "diff", Diffs: diffs}, nil
+}
+
+func dataSnapshot(ctx context.Context, dsn string) (map[string]tableFingerprint, error) {
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close(ctx)
+
+	rows, err := conn.Query(ctx, `
+		SELECT n.nspname, c.relname
+		FROM pg_class c
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE c.relkind IN ('r', 'p', 'm')
+		  AND NOT c.relispartition
+		  AND n.nspname <> 'information_schema'
+		  AND n.nspname NOT LIKE 'pg_%'
+		ORDER BY n.nspname, c.relname`)
+	if err != nil {
+		return nil, err
+	}
+	type tableName struct{ schema, name string }
+	var tables []tableName
+	for rows.Next() {
+		var t tableName
+		if err := rows.Scan(&t.schema, &t.name); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		tables = append(tables, t)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+
+	out := make(map[string]tableFingerprint, len(tables))
+	for _, table := range tables {
+		qualified := pgx.Identifier{table.schema, table.name}.Sanitize()
+		query := fmt.Sprintf(`SELECT row_json FROM (SELECT to_jsonb(t)::text AS row_json FROM %s AS t) q ORDER BY row_json COLLATE "C"`, qualified)
+		dataRows, err := conn.Query(ctx, query)
+		if err != nil {
+			return nil, fmt.Errorf("read %s.%s: %w", table.schema, table.name, err)
+		}
+		h := sha256.New()
+		var count int64
+		for dataRows.Next() {
+			var row string
+			if err := dataRows.Scan(&row); err != nil {
+				dataRows.Close()
+				return nil, err
+			}
+			writeRow(h, row)
+			count++
+		}
+		if err := dataRows.Err(); err != nil {
+			dataRows.Close()
+			return nil, err
+		}
+		dataRows.Close()
+		out[table.schema+"."+table.name] = tableFingerprint{Rows: count, Hash: hex.EncodeToString(h.Sum(nil))}
+	}
+	return out, nil
+}
+
+func writeRow(h hash.Hash, row string) {
+	_, _ = h.Write([]byte(row))
+	_, _ = h.Write([]byte{0})
+}
+
+// L3
+
 func checkService(ctx context.Context, a, b string) (Level, error) {
 	va, err := serviceSnapshot(ctx, a)
 	if err != nil {
@@ -145,18 +272,23 @@ func serviceSnapshot(ctx context.Context, dsn string) (map[string]any, error) {
 	out := map[string]any{}
 
 	// sequences
-	rows, err := conn.Query(ctx, `SELECT sequencename, increment_by, start_value FROM pg_sequences ORDER BY sequencename`)
+	rows, err := conn.Query(ctx, `SELECT schemaname, sequencename, increment_by, start_value, last_value FROM pg_sequences ORDER BY schemaname, sequencename`)
 	if err != nil {
 		return nil, err
 	}
 	var seqs []map[string]any
 	for rows.Next() {
-		var name string
+		var schema, name string
 		var inc, start int64
-		if err := rows.Scan(&name, &inc, &start); err != nil {
+		var last *int64
+		if err := rows.Scan(&schema, &name, &inc, &start, &last); err != nil {
 			return nil, err
 		}
-		seqs = append(seqs, map[string]any{"name": name, "inc": inc, "start": start})
+		seqs = append(seqs, map[string]any{"schema": schema, "name": name, "inc": inc, "start": start, "last_value": last})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
 	}
 	rows.Close()
 	out["sequences"] = seqs
@@ -173,6 +305,10 @@ func serviceSnapshot(ctx context.Context, dsn string) (map[string]any, error) {
 			return nil, err
 		}
 		exts = append(exts, map[string]any{"name": name, "version": ver})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
 	}
 	rows.Close()
 	out["extensions"] = exts
@@ -192,8 +328,35 @@ func serviceSnapshot(ctx context.Context, dsn string) (map[string]any, error) {
 		}
 		params[n] = v
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
 	rows.Close()
 	out["settings"] = params
+
+	// table privileges
+	rows, err = conn.Query(ctx, `SELECT grantee, table_schema, table_name, privilege_type, is_grantable
+		FROM information_schema.table_privileges
+		ORDER BY grantee, table_schema, table_name, privilege_type`)
+	if err != nil {
+		return nil, err
+	}
+	var grants []map[string]any
+	for rows.Next() {
+		var grantee, schema, table, privilege string
+		var grantable string
+		if err := rows.Scan(&grantee, &schema, &table, &privilege, &grantable); err != nil {
+			return nil, err
+		}
+		grants = append(grants, map[string]any{"grantee": grantee, "schema": schema, "table": table, "privilege": privilege, "grantable": grantable})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	out["table_privileges"] = grants
 
 	return out, nil
 }

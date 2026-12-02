@@ -27,7 +27,7 @@ func init() {
 // 3) Clear
 func runS1(ctx context.Context, e *engine.Engine, spec adapter.EnvSpec, params yaml.Node) (result.Result, error) {
 	res := result.Result{Checks: map[string]string{}, Metrics: map[string]any{}}
-	eRef, _, err := e.Create(ctx, spec)
+	eRef, err := e.Reference(ctx, spec)
 	if err != nil {
 		return res, fmt.Errorf("create ref: %w", err)
 	}

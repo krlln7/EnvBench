@@ -43,7 +43,7 @@ func runS4(ctx context.Context, e *engine.Engine, spec adapter.EnvSpec, params y
 
 	res := result.Result{Checks: map[string]string{}}
 
-	eRef, _, err := e.Create(ctx, spec)
+	eRef, err := e.Reference(ctx, spec)
 	if err != nil {
 		return res, fmt.Errorf("create ref: %w", err)
 	}
@@ -71,6 +71,7 @@ func runS4(ctx context.Context, e *engine.Engine, spec adapter.EnvSpec, params y
 	}
 	res.Checks["E1_pre"] = rep1.Verdict
 	res.Checks["E2_pre"] = rep2.Verdict
+	preOK := rep1.Verdict == "equivalent" && rep2.Verdict == "equivalent"
 
 	if err := e.ExecSQL(ctx, e1.ConnectionString, p.MutationSQL); err != nil {
 		return res, fmt.Errorf("mutation: %w", err)
@@ -89,7 +90,11 @@ func runS4(ctx context.Context, e *engine.Engine, spec adapter.EnvSpec, params y
 	}
 	res.Checks["E1_post"] = rep1After.Verdict
 
-	if rep2After.Verdict == "equivalent" {
+	mutationObserved := rep1After.Verdict == "not_equivalent"
+	noLeak := rep2After.Verdict == "equivalent"
+	res.Checks["mutation_observed"] = fmt.Sprint(mutationObserved)
+	res.Checks["no_leak"] = fmt.Sprint(noLeak)
+	if preOK && mutationObserved && noLeak {
 		res.Verdict = "admitted"
 	} else {
 		res.Verdict = "correctness_failure"

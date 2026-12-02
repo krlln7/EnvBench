@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"envbench/internal/adapter"
-	_ "envbench/internal/adapter/docker" // for init()
+
+	// for init()
+	_ "envbench/internal/adapter/docker"
+	_ "envbench/internal/adapter/neon"
+
 	"envbench/internal/engine"
 	"envbench/internal/scenario"
 	"fmt"

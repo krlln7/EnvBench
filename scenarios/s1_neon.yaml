@@ -1,0 +1,16 @@
+id: s1-neon
+adapter: neon
+state:
+  logical_id: "clean-state-v1"
+  kind: neon_branch
+  locator: ""
+config:
+  db_version: "inherited-from-parent"
+  resources: {cpu: 1, ram_gb: 4}
+  mode: cold
+  isolation: managed
+  timeout_s: 300
+scenario:
+  name: "s1"
+  params: {}
+repeats: 1

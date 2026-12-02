@@ -13,4 +13,5 @@ const (
 	MetricReclamationTimes    = "reclamation_times_ns" // []int64
 	MetricPreparationCostList = "preparation_costs_ns" // []int64
 	MetricStddevTTR           = "stddev_ttr_ns"
+	MetricStateLoadTime       = "state_load_time_ms"
 )

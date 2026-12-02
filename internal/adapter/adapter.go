@@ -8,8 +8,9 @@ import (
 type EnvHandle struct {
 	ID               string
 	ConnectionString string
-	Class            string // "K1-K6"
+	Class            string // combination of 3 architecture axes
 	CreatedAt        time.Time
+	StateLoadTime    time.Duration
 	StateRef         StateRef
 	AdapterState     map[string]string
 }
@@ -54,6 +55,11 @@ type Restorable interface {
 
 type Snapshotable interface {
 	Snapshot(ctx context.Context, h EnvHandle, id string) (StateRef, error)
+}
+
+type ReferenceProvider interface {
+	// Reference returns the immutable source state used as the correctness etalon
+	Reference(ctx context.Context, spec EnvSpec) (EnvHandle, error)
 }
 
 type DatabaseAdapter interface {

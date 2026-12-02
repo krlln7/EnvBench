@@ -34,8 +34,10 @@ func New() (*Adapter, error) {
 	return &Adapter{cli: cli}, nil
 }
 
-func (a *Adapter) Name() string  { return "docker-postgres" }
-func (a *Adapter) Class() string { return "K1" }
+func (a *Adapter) Name() string { return "docker-postgres" }
+func (a *Adapter) Class() string {
+	return "logical-restore/shared-kernel/self-hosted"
+}
 
 func (a *Adapter) CreateEnv(ctx context.Context, spec adapter.EnvSpec) (adapter.EnvHandle, error) {
 	if spec.State.ID == "" {
@@ -88,7 +90,7 @@ func (a *Adapter) CreateEnv(ctx context.Context, spec adapter.EnvSpec) (adapter.
 	return adapter.EnvHandle{
 		ID:               resp.ID,
 		ConnectionString: dsn,
-		Class:            "K1",
+		Class:            "logical-restore/shared-kernel/self-hosted",
 		CreatedAt:        time.Now(),
 		StateRef:         spec.State,
 		AdapterState:     map[string]string{"container_id": resp.ID},

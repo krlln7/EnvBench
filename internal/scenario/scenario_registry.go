@@ -27,13 +27,38 @@ func Run(ctx context.Context, e *engine.Engine, sc Scenario) (result.Result, err
 	if !ok {
 		return result.Result{}, fmt.Errorf("unknown scenario kind %q (registered: %v)", sc.Run.Kind, Names())
 	}
-	res, err := fn(ctx, e, sc.ToEnvSpec(), sc.Run.Params)
-	if err != nil {
-		return res, err
+	repeat := sc.Repeat
+	if repeat < 1 {
+		repeat = 1
 	}
-	res.ScenarioID = sc.ID
-	res.Adapter = sc.Adapter
-	return res, nil
+	if repeat == 1 {
+		res, err := fn(ctx, e, sc.ToEnvSpec(), sc.Run.Params)
+		if err != nil {
+			return res, err
+		}
+		res.ScenarioID = sc.ID
+		res.Adapter = sc.Adapter
+		return res, nil
+	}
+
+	out := result.Result{ScenarioID: sc.ID, Adapter: sc.Adapter, Verdict: "admitted"}
+	for i := 1; i <= repeat; i++ {
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
+		run, err := fn(ctx, e, sc.ToEnvSpec(), sc.Run.Params)
+		if err != nil {
+			return out, fmt.Errorf("repeat %d/%d: %w", i, repeat, err)
+		}
+		run.ScenarioID = sc.ID
+		run.Adapter = sc.Adapter
+		run.RepeatIndex = i
+		out.Runs = append(out.Runs, run)
+		if run.Verdict != "admitted" {
+			out.Verdict = run.Verdict
+		}
+	}
+	return out, nil
 }
 
 func Names() []string {

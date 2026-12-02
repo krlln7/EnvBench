@@ -3,7 +3,7 @@ adapter: docker
 state:
   logical_id: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
   kind: dump
-  locator: "scenarios/test_dump.sql"
+  locator: "scenarios/sql/test_dump.sql"
 config:
   db_version: "17"
   resources: {cpu: 1, ram_gb: 2}

@@ -2,25 +2,18 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"os"
-
-	"github.com/jackc/pgx/v5"
+	"os/exec"
 )
 
-func pgxConnect(ctx context.Context, dsn string) (*pgx.Conn, error) {
-	return pgx.Connect(ctx, dsn)
-}
-
 func execFile(ctx context.Context, dsn, path string) error {
-	b, err := os.ReadFile(path)
-	if err != nil {
+	if _, err := os.Stat(path); err != nil {
 		return err
 	}
-	conn, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		return err
+	cmd := exec.CommandContext(ctx, "psql", "--no-psqlrc", "--set", "ON_ERROR_STOP=1", "--file", path, dsn)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("psql restore: %w: %s", err, out)
 	}
-	defer conn.Close(ctx)
-	_, err = conn.Exec(ctx, string(b))
-	return err
+	return nil
 }
