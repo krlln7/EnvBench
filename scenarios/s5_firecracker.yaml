@@ -1,0 +1,20 @@
+id: s5-firecracker
+adapter: firecracker
+state:
+  logical_id: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  kind: dump
+  locator: "scenarios/sql/test_dump.sql"
+config:
+  db_version: "17"
+  resources: {cpu: 2, ram_gb: 4}
+  mode: cold
+  isolation: own_kernel
+  timeout_s: 240
+scenario:
+  name: "s5"
+  params:
+    migrations:
+      - "scenarios/sql/001_add_col.sql"
+      - "scenarios/sql/002_add_index.sql"
+      - "scenarios/sql/003_add_table.sql"
+repeats: 1

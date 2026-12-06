@@ -1,0 +1,16 @@
+id: s1-firecracker
+adapter: firecracker
+state:
+  logical_id: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  kind: empty
+  locator: ""
+config:
+  db_version: "17"
+  resources: {cpu: 2, ram_gb: 4}
+  mode: cold
+  isolation: own_kernel
+  timeout_s: 240
+scenario:
+  name: "s1"
+  params: {}
+repeats: 1

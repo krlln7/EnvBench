@@ -7,6 +7,7 @@ import (
 
 	// for init()
 	_ "envbench/internal/adapter/docker"
+	_ "envbench/internal/adapter/firecracker"
 	_ "envbench/internal/adapter/neon"
 
 	"envbench/internal/engine"
@@ -32,6 +33,13 @@ func main() {
 	}
 
 	e := &engine.Engine{Adapter: ad}
+	if closer, ok := ad.(interface{ Close() error }); ok {
+		defer func() {
+			if err := closer.Close(); err != nil {
+				log.Printf("adapter cleanup: %v", err)
+			}
+		}()
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute) //move to config?
 	defer cancel()

@@ -1,0 +1,5 @@
+.env.firecracker
+.env.neon
+.env
+/var/tmp/envbench-firecracker/
+/tmp/envbench-firecracker/

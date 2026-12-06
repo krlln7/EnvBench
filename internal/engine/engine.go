@@ -48,8 +48,7 @@ func (e *Engine) Reference(ctx context.Context, spec adapter.EnvSpec) (adapter.E
 	if provider, ok := e.Adapter.(adapter.ReferenceProvider); ok {
 		return provider.Reference(ctx, spec)
 	}
-	// For self-hosted adapters, allow an independently prepared, immutable
-	// reference database. Without it, fall back to a second restore of S.
+
 	if dsn := os.Getenv("ENVBENCH_REFERENCE_DSN"); dsn != "" && os.Getenv("ENVBENCH_REFERENCE_STATE_ID") == spec.State.ID {
 		if _, err := WaitReady(ctx, dsn, spec.Config.Timeout); err != nil {
 			return adapter.EnvHandle{}, fmt.Errorf("reference database is not ready: %w", err)

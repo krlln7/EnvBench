@@ -1,0 +1,12 @@
+[Unit]
+Description=Configure Firecracker guest network for EnvBench
+After=local-fs.target
+Before=postgresql.service postgresql@17-main.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/envbench-guest-network eth0
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

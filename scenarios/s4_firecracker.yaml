@@ -1,0 +1,17 @@
+id: s4-firecracker
+adapter: firecracker
+state:
+  logical_id: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  kind: dump
+  locator: "scenarios/sql/test_dump.sql"
+config:
+  db_version: "17"
+  resources: {cpu: 2, ram_gb: 4}
+  mode: cold
+  isolation: own_kernel
+  timeout_s: 240
+scenario:
+  name: "s4"
+  params:
+    mutation_sql: "CREATE TABLE _bench_marker(id int); INSERT INTO _bench_marker VALUES (1);"
+repeats: 1
