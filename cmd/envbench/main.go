@@ -3,52 +3,80 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
 	"envbench/internal/adapter"
 
-	// for init()
 	_ "envbench/internal/adapter/docker"
 	_ "envbench/internal/adapter/firecracker"
 	_ "envbench/internal/adapter/neon"
 
 	"envbench/internal/engine"
 	"envbench/internal/scenario"
-	"fmt"
-	"log"
-	"os"
-	"time"
 )
 
 func main() {
-	if len(os.Args) < 2 {
-		log.Fatal("usage: envbench <scenario.yaml>")
+	if err := run(); err != nil {
+		log.Printf("envbench: %v", err)
+		os.Exit(1)
 	}
+}
+
+func run() (runErr error) {
+	if len(os.Args) < 2 {
+		return fmt.Errorf("usage: envbench <scenario.yaml>")
+	}
+
 	sc, err := scenario.Load(os.Args[1])
 	if err != nil {
-		log.Fatal(err)
+		return fmt.Errorf("load scenario: %w", err)
 	}
 
 	ad, err := adapter.New(sc.Adapter)
 	if err != nil {
-		log.Fatalf("adapter: %v", err)
+		return fmt.Errorf("initialize adapter: %w", err)
 	}
 
-	e := &engine.Engine{Adapter: ad}
 	if closer, ok := ad.(interface{ Close() error }); ok {
 		defer func() {
-			if err := closer.Close(); err != nil {
-				log.Printf("adapter cleanup: %v", err)
+			if cleanupErr := closer.Close(); cleanupErr != nil {
+				runErr = errors.Join(runErr, fmt.Errorf("adapter cleanup: %w", cleanupErr))
 			}
 		}()
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute) //move to config?
+	signalCtx, stopSignals := signal.NotifyContext(
+		context.Background(),
+		os.Interrupt,
+		syscall.SIGTERM,
+	)
+	defer stopSignals()
+
+	ctx, cancel := context.WithTimeout(signalCtx, 10*time.Minute)
 	defer cancel()
 
-	res, err := scenario.Run(ctx, e, sc)
+	log.Printf("starting scenario %q with adapter %q", sc.ID, sc.Adapter)
+	res, err := scenario.Run(ctx, &engine.Engine{Adapter: ad}, sc)
 	if err != nil {
-		log.Fatal(err)
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return fmt.Errorf("scenario interrupted or canceled: %w", err)
+		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("scenario deadline exceeded: %w", err)
+		}
+		return fmt.Errorf("run scenario: %w", err)
 	}
 
-	out, _ := json.MarshalIndent(res, "", "  ")
+	out, err := json.MarshalIndent(res, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode result: %w", err)
+	}
 	fmt.Println(string(out))
+	return nil
 }

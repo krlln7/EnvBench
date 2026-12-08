@@ -3,3 +3,4 @@
 .env
 /var/tmp/envbench-firecracker/
 /tmp/envbench-firecracker/
+artifacts/
