@@ -102,6 +102,16 @@ func (a *Adapter) DeleteEnv(ctx context.Context, h adapter.EnvHandle) error {
 	return nil
 }
 
+// RestartEnv restarts PostgreSQL in the same container. The writable container
+// layer is retained, so database changes survive the process restart.
+func (a *Adapter) RestartEnv(ctx context.Context, h adapter.EnvHandle) error {
+	if h.ID == "" {
+		return fmt.Errorf("Docker restart requires a container ID")
+	}
+	_, err := a.cli.ContainerRestart(ctx, h.ID, client.ContainerRestartOptions{})
+	return err
+}
+
 func (a *Adapter) Snapshot(ctx context.Context, h adapter.EnvHandle, id string) (adapter.StateRef, error) {
 	dir := "/tmp/envbench"
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -113,4 +123,22 @@ func (a *Adapter) Snapshot(ctx context.Context, h adapter.EnvHandle, id string) 
 		return adapter.StateRef{}, fmt.Errorf("pg_dump: %w: %s", err, out)
 	}
 	return adapter.StateRef{ID: id, Kind: "dump", Locator: path}, nil
+}
+
+func (a *Adapter) ReuseDescription(spec adapter.EnvSpec) adapter.ReuseDescription {
+	return adapter.ReuseDescription{
+		Retained: []string{
+			"Docker daemon and the postgres:" + spec.Config.DBVersion + " image (provided the image is already present locally)",
+		},
+		PerCycle: []string{
+			"create a new container and writable container filesystem layer",
+			"start a new PostgreSQL server and wait for client readiness",
+			"initialize the benchmark database and restore the logical dump when state.kind=dump",
+		},
+		Caveats: []string{
+			"the PostgreSQL process and writable database state are not reused between cycles",
+			"the postgres image must already be present locally; this adapter does not pull it, so image download is outside TTR",
+			"the cold/warm mode label is not enforced by this adapter",
+		},
+	}
 }

@@ -1,11 +1,11 @@
 id: s6-neon
 adapter: neon
 state:
-  logical_id: "prepared-state-v1"
+  logical_id: "sha256:b0911d55ebf3c37bb37f7eea794b0e2bf0b114b16c562cd01028d9af2ad27c4d"
   kind: neon_branch
-  locator: ""
+  locator: "${NEON_PREPARED_BRANCH_ID}"
 config:
-  db_version: "inherited-from-parent"
+  db_version: "17"
   resources: {cpu: 1, ram_gb: 4}
   mode: cold
   isolation: managed

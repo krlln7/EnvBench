@@ -67,3 +67,24 @@ type DatabaseAdapter interface {
 	CreateEnv(ctx context.Context, s EnvSpec) (EnvHandle, error)
 	DeleteEnv(ctx context.Context, h EnvHandle) error
 }
+
+// ProcessRestarter restarts the running environment without recreating its
+// logical database state. Implementations must preserve the writable storage.
+type ProcessRestarter interface {
+	RestartEnv(ctx context.Context, h EnvHandle) error
+}
+
+// ReuseDescription documents what remains available across repeated creates
+// and what work is performed for every environment. It is descriptive
+// metadata, not a measured performance claim.
+type ReuseDescription struct {
+	Retained []string `json:"retained_between_cycles"`
+	PerCycle []string `json:"performed_each_cycle"`
+	Caveats  []string `json:"interpretation_limits"`
+}
+
+// ReuseDescriber is an optional interface implemented by adapters that can
+// explain the resources reused by the S6 repeated-creation scenario.
+type ReuseDescriber interface {
+	ReuseDescription(spec EnvSpec) ReuseDescription
+}

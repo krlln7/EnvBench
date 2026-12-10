@@ -1,7 +1,7 @@
 id: s1-firecracker
 adapter: firecracker
 state:
-  logical_id: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  logical_id: "postgres17-empty-v1"
   kind: empty
   locator: ""
 config:
@@ -13,4 +13,4 @@ config:
 scenario:
   name: "s1"
   params: {}
-repeats: 1
+repeats: 5

@@ -1,9 +1,13 @@
 package scenario
 
 import (
-	"envbench/internal/adapter"
+	"fmt"
 	"os"
+	"strings"
 	"time"
+
+	"envbench/internal/adapter"
+	"envbench/internal/checker"
 
 	"gopkg.in/yaml.v3"
 )
@@ -51,6 +55,20 @@ func Load(path string) (Scenario, error) {
 	if s.Repeat == 0 {
 		s.Repeat = 1
 	}
+	if s.State.Locator != "" {
+		var missing string
+		s.State.Locator = os.Expand(s.State.Locator, func(key string) string {
+			value, ok := os.LookupEnv(key)
+			if !ok || value == "" {
+				missing = key
+				return ""
+			}
+			return value
+		})
+		if missing != "" {
+			return s, fmt.Errorf("scenario %q: environment variable %s required by state.locator is not set", s.ID, missing)
+		}
+	}
 	return s, nil
 }
 
@@ -71,5 +89,34 @@ func (s Scenario) ToEnvSpec() adapter.EnvSpec {
 			Mode:      s.Config.Mode,
 			Timeout:   time.Duration(s.Config.TimeoutS) * time.Second,
 		},
+	}
+}
+
+// recordReport keeps the overall verdict and the three checker levels in the
+// machine-readable result so pilot tables can show exactly what was compared.
+func recordReport(checks map[string]string, prefix string, report checker.Report) {
+	checks[prefix] = report.Verdict
+	for _, level := range []string{"L1", "L2", "L3"} {
+		if detail, ok := report.Levels[level]; ok {
+			checks[prefix+"_"+level] = detail.Status
+			if len(detail.Diffs) > 0 {
+				encoded, _ := yaml.Marshal(detail.Diffs)
+				checks[prefix+"_"+level+"_diffs"] = strings.TrimSpace(string(encoded))
+			}
+		}
+	}
+}
+
+// recordReference states which reference source was used for correctness
+// validation. "adapter_native" is not a cross-adapter baseline.
+func recordReference(checks map[string]string, reference adapter.EnvHandle) {
+	if source := reference.AdapterState["reference_source"]; source != "" {
+		checks["reference_source"] = source
+	}
+	if envName := reference.AdapterState["reference_env"]; envName != "" {
+		checks["reference_env"] = envName
+	}
+	if referenceID := reference.AdapterState["reference_id"]; referenceID != "" {
+		checks["reference_id"] = referenceID
 	}
 }

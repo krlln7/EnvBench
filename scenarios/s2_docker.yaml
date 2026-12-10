@@ -1,7 +1,7 @@
 id: s2-docker
 adapter: docker
 state:
-  logical_id: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  logical_id: "sha256:b0911d55ebf3c37bb37f7eea794b0e2bf0b114b16c562cd01028d9af2ad27c4d"
   kind: dump
   locator: "scenarios/sql/test_dump.sql"
 config:
@@ -13,4 +13,4 @@ config:
 scenario:
   name: "s2"
   params: {}
-repeats: 1
+repeats: 5

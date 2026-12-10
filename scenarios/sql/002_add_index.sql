@@ -1,1 +1,1 @@
-CREATE INDEX idx_test_status ON _test (status);
+CREATE INDEX idx_test_status ON bench._test (status);

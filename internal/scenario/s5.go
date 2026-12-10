@@ -41,12 +41,6 @@ func runS5(ctx context.Context, e *engine.Engine, spec adapter.EnvSpec, params y
 
 	res := result.Result{Checks: map[string]string{}, Metrics: map[string]any{}}
 
-	eRef, err := e.Reference(ctx, spec)
-	if err != nil {
-		return res, fmt.Errorf("create ref: %w", err)
-	}
-	defer e.Delete(ctx, eRef)
-
 	currentState := spec.State
 	ttrs := make([]int64, 0, len(p.Migrations))
 	prepCosts := make([]int64, 0, len(p.Migrations))
@@ -83,7 +77,12 @@ func runS5(ctx context.Context, e *engine.Engine, spec adapter.EnvSpec, params y
 			_ = e.Delete(ctx, eI)
 			return res, fmt.Errorf("step %d correctness check: %w", i+1, err)
 		}
-		res.Checks[fmt.Sprintf("step_%d_source_state", i+1)] = stepCheck.Verdict
+		if i == 0 {
+			recordReference(res.Checks, stepRef)
+		}
+		res.Checks[fmt.Sprintf("step_%d_reference_source", i+1)] = stepRef.AdapterState["reference_source"]
+		res.Checks[fmt.Sprintf("step_%d_reference_id", i+1)] = stepRef.AdapterState["reference_id"]
+		recordReport(res.Checks, fmt.Sprintf("step_%d_source_state", i+1), stepCheck)
 		if stepCheck.Verdict != "equivalent" {
 			_ = e.Delete(ctx, eI)
 			res.Verdict = "correctness_failure"
@@ -122,6 +121,8 @@ func runS5(ctx context.Context, e *engine.Engine, spec adapter.EnvSpec, params y
 
 	res.Metrics[metrics.MetricTTRs] = ttrs
 	res.Metrics[metrics.MetricPreparationCostList] = prepCosts
+	res.Metrics["time_to_ready_ms_by_step"] = nanosToMillis(ttrs)
+	res.Metrics["preparation_cost_ms_by_step"] = nanosToMillis(prepCosts)
 	if len(ttrs) >= 2 && ttrs[0] > 0 {
 		res.Metrics[metrics.MetricDegradationRatio] = float64(ttrs[len(ttrs)-1]) / float64(ttrs[0])
 	}

@@ -24,6 +24,7 @@ func runS2(ctx context.Context, e *engine.Engine, spec adapter.EnvSpec, params y
 	if err != nil {
 		return res, fmt.Errorf("get reference: %w", err)
 	}
+	recordReference(res.Checks, eRef)
 	defer e.Delete(ctx, eRef)
 
 	e1, ttr, err := e.Create(ctx, spec)
@@ -37,7 +38,7 @@ func runS2(ctx context.Context, e *engine.Engine, spec adapter.EnvSpec, params y
 		return res, err
 	}
 
-	res.Checks["E1"] = rep1.Verdict
+	recordReport(res.Checks, "E1", rep1)
 	res.Metrics[metrics.MetricTimeToReady] = ttr.Milliseconds()
 	res.Metrics[metrics.MetricStateLoadTime] = e1.StateLoadTime.Milliseconds()
 

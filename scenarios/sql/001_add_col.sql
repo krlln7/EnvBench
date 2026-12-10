@@ -1,1 +1,1 @@
-ALTER TABLE _test ADD COLUMN status TEXT DEFAULT 'active';
+ALTER TABLE bench._test ADD COLUMN status TEXT DEFAULT 'active';

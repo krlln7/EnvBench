@@ -2,11 +2,12 @@ package scenario
 
 import (
 	"context"
+	"fmt"
+	"sort"
+
 	"envbench/internal/adapter"
 	"envbench/internal/engine"
 	"envbench/internal/result"
-	"fmt"
-	"sort"
 
 	"gopkg.in/yaml.v3"
 )
@@ -37,11 +38,13 @@ func Run(ctx context.Context, e *engine.Engine, sc Scenario) (result.Result, err
 			return res, err
 		}
 		res.ScenarioID = sc.ID
+		res.LogicalStateID = sc.State.ID
+		res.StateKind = sc.State.Kind
 		res.Adapter = sc.Adapter
 		return res, nil
 	}
 
-	out := result.Result{ScenarioID: sc.ID, Adapter: sc.Adapter, Verdict: "admitted"}
+	out := result.Result{ScenarioID: sc.ID, LogicalStateID: sc.State.ID, StateKind: sc.State.Kind, Adapter: sc.Adapter, Verdict: "admitted"}
 	for i := 1; i <= repeat; i++ {
 		if err := ctx.Err(); err != nil {
 			return out, err
@@ -51,6 +54,8 @@ func Run(ctx context.Context, e *engine.Engine, sc Scenario) (result.Result, err
 			return out, fmt.Errorf("repeat %d/%d: %w", i, repeat, err)
 		}
 		run.ScenarioID = sc.ID
+		run.LogicalStateID = sc.State.ID
+		run.StateKind = sc.State.Kind
 		run.Adapter = sc.Adapter
 		run.RepeatIndex = i
 		out.Runs = append(out.Runs, run)

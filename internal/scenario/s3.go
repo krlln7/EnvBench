@@ -44,6 +44,7 @@ func runS3(ctx context.Context, e *engine.Engine, spec adapter.EnvSpec, params y
 	if err != nil {
 		return res, fmt.Errorf("create ref: %w", err)
 	}
+	recordReference(res.Checks, eRef)
 	defer e.Delete(ctx, eRef)
 
 	ttrByN := map[int]int64{}
@@ -100,7 +101,7 @@ func runS3(ctx context.Context, e *engine.Engine, spec adapter.EnvSpec, params y
 				}
 				return res, fmt.Errorf("check N=%d E%d: %w", n, i, err)
 			}
-			res.Checks[fmt.Sprintf("N%d_E%d", n, i)] = rep.Verdict
+			recordReport(res.Checks, fmt.Sprintf("N%d_E%d", n, i+1), rep)
 			if rep.Verdict != "equivalent" {
 				allEq = false
 			}
@@ -113,6 +114,18 @@ func runS3(ctx context.Context, e *engine.Engine, spec adapter.EnvSpec, params y
 
 	res.Metrics[metrics.MetricTTRByN] = ttrByN
 	res.Metrics[metrics.MetricTTRPerCopy] = ttrPerCopy
+	ttrByNMillis := make(map[int]float64, len(ttrByN))
+	ttrPerCopyMillis := make(map[int][]float64, len(ttrPerCopy))
+	for n, value := range ttrByN {
+		ttrByNMillis[n] = float64(value) / float64(time.Millisecond)
+	}
+	for n, values := range ttrPerCopy {
+		for _, value := range values {
+			ttrPerCopyMillis[n] = append(ttrPerCopyMillis[n], float64(value)/float64(time.Millisecond))
+		}
+	}
+	res.Metrics["time_to_ready_ms_by_n"] = ttrByNMillis
+	res.Metrics["time_to_ready_ms_per_copy"] = ttrPerCopyMillis
 
 	if ttr1, ok := ttrByN[1]; ok && ttr1 > 0 {
 		maxN := p.Ns[0]

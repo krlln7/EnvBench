@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
@@ -149,8 +150,7 @@ func New() (*Adapter, error) {
 		return nil, fmt.Errorf("FIRECRACKER_PGPORT must be between 1 and 65535")
 	}
 
-	// Only one EnvBench process may manage a given work directory. The lock
-	// prevents two processes from allocating the same /30 subnet concurrently.
+	// this lock prevents two processes from allocating the same subnet concurrently
 	lockFile, err := acquireWorkDirLock(workDir)
 	if err != nil {
 		return nil, err
@@ -270,47 +270,15 @@ func (a *Adapter) CreateEnv(ctx context.Context, spec adapter.EnvSpec) (adapter.
 		return adapter.EnvHandle{}, err
 	}
 
-	logFile, err := os.Create(filepath.Join(vmDir, "firecracker.log"))
+	state, err := a.startVMProcess(vmDir, network.tap, network.guestIP)
 	if err != nil {
-		return adapter.EnvHandle{}, err
-	}
-	apiSocket := filepath.Join(vmDir, "api.sock")
-	if len(apiSocket) >= 100 {
-		_ = logFile.Close()
-		return adapter.EnvHandle{}, fmt.Errorf("Firecracker API socket path too long; shorten FIRECRACKER_WORKDIR")
-	}
-	cmd := exec.Command(a.binary, "--api-sock", apiSocket, "--config-file", configPath)
-	// Keep Firecracker in its own process group. A terminal SIGINT should
-	// cancel EnvBench first; the adapter then stops the VM and cleans TAP/files.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Stdout, cmd.Stderr = logFile, logFile
-	if err := cmd.Start(); err != nil {
-		_ = logFile.Close()
-		return adapter.EnvHandle{}, fmt.Errorf("start Firecracker: %w", err)
-	}
-	state := &vmState{cmd: cmd, done: make(chan error, 1), logFile: logFile, dir: vmDir, tap: network.tap, guestIP: network.guestIP}
-	go func() {
-		state.done <- cmd.Wait()
-		close(state.done)
-	}()
-	pidPath := filepath.Join(vmDir, "firecracker.pid")
-	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(cmd.Process.Pid)+"\n"), 0o600); err != nil {
-		if stopErr := stopVM(state); stopErr != nil {
+		if state != nil {
 			a.retainVMForCleanup(id, state)
 			keepNetwork, keepDir, keepTap = true, true, true
-			return adapter.EnvHandle{}, errors.Join(fmt.Errorf("write Firecracker PID file: %w", err), stopErr)
 		}
-		return adapter.EnvHandle{}, fmt.Errorf("write Firecracker PID file: %w", err)
+		return adapter.EnvHandle{}, err
 	}
 
-	// Catch an immediate process exit without adding an artificial startup
-	// delay to time-to-ready. The common engine checks PostgreSQL readiness.
-	select {
-	case waitErr := <-state.done:
-		_ = logFile.Close()
-		return adapter.EnvHandle{}, fmt.Errorf("Firecracker exited during startup: %v; log: %s", waitErr, readLog(vmDir))
-	default:
-	}
 	if err := createCtx.Err(); err != nil {
 		if stopErr := stopVM(state); stopErr != nil {
 			a.retainVMForCleanup(id, state)
@@ -348,10 +316,127 @@ func (a *Adapter) CreateEnv(ctx context.Context, spec adapter.EnvSpec) (adapter.
 	}, nil
 }
 
+func (a *Adapter) startVMProcess(vmDir, tap string, guestIP netip.Addr) (*vmState, error) {
+	apiSocket := filepath.Join(vmDir, "api.sock")
+	if active, err := unixSocketActive(apiSocket); err != nil {
+		return nil, fmt.Errorf("inspect Firecracker API socket before start: %w", err)
+	} else if active {
+		return nil, fmt.Errorf("Firecracker API socket is already active: %s", apiSocket)
+	}
+	if err := os.Remove(apiSocket); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("remove stale Firecracker API socket: %w", err)
+	}
+
+	logFile, err := os.OpenFile(filepath.Join(vmDir, "firecracker.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open Firecracker log: %w", err)
+	}
+	configPath := filepath.Join(vmDir, "vm-config.json")
+	cmd := exec.Command(a.binary, "--api-sock", apiSocket, "--config-file", configPath)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Stdout, cmd.Stderr = logFile, logFile
+	if err := cmd.Start(); err != nil {
+		_ = logFile.Close()
+		return nil, fmt.Errorf("start Firecracker: %w", err)
+	}
+
+	state := &vmState{cmd: cmd, done: make(chan error, 1), logFile: logFile, dir: vmDir, tap: tap, guestIP: guestIP}
+	go func() {
+		state.done <- cmd.Wait()
+		close(state.done)
+	}()
+
+	pidPath := filepath.Join(vmDir, "firecracker.pid")
+	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(cmd.Process.Pid)+"\n"), 0o600); err != nil {
+		if stopErr := stopVM(state); stopErr != nil {
+			return state, errors.Join(fmt.Errorf("write Firecracker PID file: %w", err), stopErr)
+		}
+		return nil, fmt.Errorf("write Firecracker PID file: %w", err)
+	}
+	select {
+	case waitErr := <-state.done:
+		_ = stopVM(state)
+		return nil, fmt.Errorf("Firecracker exited during startup: %v; log: %s", waitErr, readLog(vmDir))
+	default:
+	}
+	return state, nil
+}
+
 func (a *Adapter) retainVMForCleanup(id string, state *vmState) {
 	a.mu.Lock()
 	a.vms[id] = state
 	a.mu.Unlock()
+}
+
+// RestartEnv asks the guest to perform an orderly reboot, then starts a new
+// Firecracker process against the same writable rootfs clone and network.
+// The disk is never recopied or reset, so PostgreSQL data survives the reboot.
+func (a *Adapter) RestartEnv(ctx context.Context, h adapter.EnvHandle) error {
+	a.mu.Lock()
+	state := a.vms[h.ID]
+	closing := a.closing
+	a.mu.Unlock()
+	if closing {
+		return fmt.Errorf("Firecracker adapter is closing")
+	}
+	if state == nil {
+		return fmt.Errorf("Firecracker VM %q is not registered", h.ID)
+	}
+
+	apiSocket := filepath.Join(state.dir, "api.sock")
+	if err := sendCtrlAltDel(ctx, apiSocket); err != nil {
+		return fmt.Errorf("request orderly guest reboot: %w", err)
+	}
+
+	select {
+	case processErr, ok := <-state.done:
+		if ok && processErr != nil {
+			return fmt.Errorf("Firecracker exited during guest reboot: %w", processErr)
+		}
+	case <-time.After(30 * time.Second):
+		return fmt.Errorf("guest did not shut down after SendCtrlAltDel within 30 seconds")
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := stopVM(state); err != nil {
+		return fmt.Errorf("finish previous Firecracker process: %w", err)
+	}
+
+	restarted, err := a.startVMProcess(state.dir, state.tap, state.guestIP)
+	if err != nil {
+		if restarted != nil {
+			a.mu.Lock()
+			a.vms[h.ID] = restarted
+			a.mu.Unlock()
+		}
+		return fmt.Errorf("start Firecracker with retained rootfs: %w", err)
+	}
+	a.mu.Lock()
+	a.vms[h.ID] = restarted
+	a.mu.Unlock()
+	return nil
+}
+
+func sendCtrlAltDel(ctx context.Context, socket string) error {
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	}}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPut, "http://firecracker/actions", strings.NewReader(`{"action_type":"SendCtrlAltDel"}`))
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := client.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return fmt.Errorf("Firecracker actions API returned HTTP %d", response.StatusCode)
+	}
+	return nil
 }
 
 func (a *Adapter) DeleteEnv(_ context.Context, h adapter.EnvHandle) error {
@@ -362,8 +447,6 @@ func (a *Adapter) DeleteEnv(_ context.Context, h adapter.EnvHandle) error {
 		return nil
 	}
 
-	// Cleanup deliberately uses fresh contexts: the scenario context is often
-	// already canceled when this method is called after SIGINT/SIGTERM.
 	stopErr := stopVM(state)
 	var tapErr error
 	if stopErr == nil {
@@ -373,9 +456,6 @@ func (a *Adapter) DeleteEnv(_ context.Context, h adapter.EnvHandle) error {
 	}
 
 	var removeErr error
-	// Keep the VM directory (including its config and log) if either the
-	// process could not be reaped or its TAP could not be removed. The next
-	// startup/Close sweep can then safely retry cleanup from this metadata.
 	if stopErr == nil && tapErr == nil {
 		removeErr = os.RemoveAll(state.dir)
 	}
@@ -398,7 +478,7 @@ func (a *Adapter) DeleteEnv(_ context.Context, h adapter.EnvHandle) error {
 	)
 }
 
-// Snapshot exports a database dump for the next step of scenario S5.
+// snapshot exports a database dump
 func (a *Adapter) Snapshot(ctx context.Context, h adapter.EnvHandle, id string) (adapter.StateRef, error) {
 	if h.ConnectionString == "" || id == "" {
 		return adapter.StateRef{}, fmt.Errorf("snapshot requires a connection string and state ID")
@@ -422,8 +502,6 @@ func (a *Adapter) Close() error {
 		a.closing = true
 		a.mu.Unlock()
 
-		// Wait for in-flight CreateEnv calls to either register their VM or
-		// unwind their own partially-created resources.
 		a.creating.Wait()
 
 		a.mu.Lock()
@@ -478,8 +556,6 @@ func (a *Adapter) allocateNetwork(id string) (vmNetwork, error) {
 	return vmNetwork{}, fmt.Errorf("no free /30 links in %s", a.network)
 }
 
-// tapSubnetInUse protects against stale fc* TAP devices left by an older
-// EnvBench process
 func tapSubnetInUse(hostIP, guestIP netip.Addr) bool {
 	interfaces, err := net.Interfaces()
 	if err != nil {
@@ -581,8 +657,6 @@ func stopVM(state *vmState) error {
 	}
 
 	if state.cmd != nil && state.cmd.Process != nil && !processDone(state.done) {
-		// First ask Firecracker to stop gracefully. On timeout, force-kill it
-		// and wait for cmd.Wait() to reap the child process.
 		_ = state.cmd.Process.Signal(os.Interrupt)
 		if !waitProcess(state.done, 2*time.Second) {
 			killErr := state.cmd.Process.Kill()
@@ -637,8 +711,7 @@ func readLog(dir string) string {
 	return strings.TrimSpace(string(b))
 }
 
-// acquireWorkDirLock serializes adapters that share a Firecracker workdir.
-// Flock is released automatically by the kernel if EnvBench is terminated.
+// flock is released automatically by the kernel if EnvBench is terminated.
 func acquireWorkDirLock(workDir string) (*os.File, error) {
 	path := filepath.Join(workDir, ".envbench.lock")
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
@@ -805,4 +878,24 @@ func ipv4ToUint32(ip [4]byte) uint32 {
 
 func uint32ToIPv4(value uint32) netip.Addr {
 	return netip.AddrFrom4([4]byte{byte(value >> 24), byte(value >> 16), byte(value >> 8), byte(value)})
+}
+
+func (a *Adapter) ReuseDescription(spec adapter.EnvSpec) adapter.ReuseDescription {
+	return adapter.ReuseDescription{
+		Retained: []string{
+			"configured Firecracker binary and kernel file",
+			"base PostgreSQL rootfs image",
+		},
+		PerCycle: []string{
+			"clone the base rootfs with cp --reflink=auto --sparse=always",
+			"create a TAP interface and per-VM network/configuration",
+			"start a new microVM and PostgreSQL guest",
+			"restore the logical dump when state.kind=dump",
+		},
+		Caveats: []string{
+			"rootfs cloning uses reflinks only when supported by the host filesystem; otherwise cp performs a regular copy",
+			"the guest VM and writable rootfs clone are new in every cycle",
+			"the cold/warm mode label is not enforced by this adapter",
+		},
+	}
 }

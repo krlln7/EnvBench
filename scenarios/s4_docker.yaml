@@ -1,9 +1,9 @@
 id: s4-docker
 adapter: docker
 state:
-  logical_id: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
-  kind: empty
-  locator: ""
+  logical_id: "sha256:b0911d55ebf3c37bb37f7eea794b0e2bf0b114b16c562cd01028d9af2ad27c4d"
+  kind: dump
+  locator: "scenarios/sql/test_dump.sql"
 config:
   db_version: "17"
   resources: {cpu: 2, ram_gb: 4}
@@ -13,5 +13,5 @@ config:
 scenario:
   name: "s4"
   params:
-    mutation_sql: "CREATE TABLE _bench_marker(id int); INSERT INTO _bench_marker VALUES (1);"
-repeats: 1
+    mutation_sql: "CREATE TABLE bench._bench_marker(id int); INSERT INTO bench._bench_marker VALUES (1);"
+repeats: 3

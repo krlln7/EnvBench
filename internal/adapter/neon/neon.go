@@ -136,6 +136,10 @@ func (a *Adapter) CreateEnv(ctx context.Context, spec adapter.EnvSpec) (adapter.
 		Branch struct {
 			ID string `json:"id"`
 		} `json:"branch"`
+		Endpoints []struct {
+			ID   string `json:"id"`
+			Type string `json:"type"`
+		} `json:"endpoints"`
 	}
 	path := "/projects/" + url.PathEscape(a.projectID) + "/branches"
 	if err := a.request(ctx, http.MethodPost, path, body, &created); err != nil {
@@ -151,6 +155,21 @@ func (a *Adapter) CreateEnv(ctx context.Context, spec adapter.EnvSpec) (adapter.
 		return adapter.EnvHandle{}, fmt.Errorf("get Neon branch connection URI: %w", err)
 	}
 
+	endpointID := ""
+	for _, endpoint := range created.Endpoints {
+		if endpoint.Type == "read_write" {
+			endpointID = endpoint.ID
+			break
+		}
+	}
+	if endpointID == "" {
+		endpointID, err = a.readWriteEndpointID(ctx, created.Branch.ID)
+		if err != nil {
+			_ = a.deleteBranch(context.Background(), created.Branch.ID)
+			return adapter.EnvHandle{}, fmt.Errorf("get Neon read-write endpoint ID: %w", err)
+		}
+	}
+
 	return adapter.EnvHandle{
 		ID:               created.Branch.ID,
 		ConnectionString: dsn,
@@ -158,9 +177,10 @@ func (a *Adapter) CreateEnv(ctx context.Context, spec adapter.EnvSpec) (adapter.
 		CreatedAt:        time.Now(),
 		StateRef:         spec.State,
 		AdapterState: map[string]string{
-			"branch_id":  created.Branch.ID,
-			"parent_id":  parentID,
-			"project_id": a.projectID,
+			"branch_id":   created.Branch.ID,
+			"endpoint_id": endpointID,
+			"parent_id":   parentID,
+			"project_id":  a.projectID,
 		},
 	}, nil
 }
@@ -172,9 +192,45 @@ func (a *Adapter) DeleteEnv(ctx context.Context, h adapter.EnvHandle) error {
 	return a.deleteBranch(ctx, h.ID)
 }
 
-// Snapshot marks the current branch as the next immutable logical state.
-// The branch itself must be kept alive while child branches exist; S5 handles
-// this by deleting retained branches in reverse creation order.
+// RestartEnv restarts the Neon compute endpoint attached to this branch.
+// Neon suspends and starts the compute; branch data remains on the same timeline.
+func (a *Adapter) RestartEnv(ctx context.Context, h adapter.EnvHandle) error {
+	if h.ID == "" {
+		return fmt.Errorf("Neon restart requires a branch ID")
+	}
+	endpointID := strings.TrimSpace(h.AdapterState["endpoint_id"])
+	if endpointID == "" {
+		var err error
+		endpointID, err = a.readWriteEndpointID(ctx, h.ID)
+		if err != nil {
+			return fmt.Errorf("resolve endpoint for branch %s: %w", h.ID, err)
+		}
+	}
+	path := "/projects/" + url.PathEscape(a.projectID) + "/endpoints/" + url.PathEscape(endpointID) + "/restart"
+	return a.request(ctx, http.MethodPost, path, nil, nil)
+}
+
+func (a *Adapter) readWriteEndpointID(ctx context.Context, branchID string) (string, error) {
+	var response struct {
+		Endpoints []struct {
+			ID   string `json:"id"`
+			Type string `json:"type"`
+		} `json:"endpoints"`
+	}
+	path := "/projects/" + url.PathEscape(a.projectID) + "/branches/" + url.PathEscape(branchID) + "/endpoints"
+	if err := a.request(ctx, http.MethodGet, path, nil, &response); err != nil {
+		return "", err
+	}
+	for _, endpoint := range response.Endpoints {
+		if endpoint.Type == "read_write" && endpoint.ID != "" {
+			return endpoint.ID, nil
+		}
+	}
+	return "", fmt.Errorf("branch %s has no read-write compute endpoint", branchID)
+}
+
+// snapshot marks the current branch as the next immutable logical state.
+// the branch itself must be kept alive while child branches exist
 func (a *Adapter) Snapshot(_ context.Context, h adapter.EnvHandle, id string) (adapter.StateRef, error) {
 	if h.ID == "" {
 		return adapter.StateRef{}, fmt.Errorf("cannot snapshot an empty branch handle")
@@ -249,4 +305,23 @@ func (a *Adapter) request(ctx context.Context, method, path string, body any, ou
 		return fmt.Errorf("decode Neon API response: %w", err)
 	}
 	return nil
+}
+
+func (a *Adapter) ReuseDescription(spec adapter.EnvSpec) adapter.ReuseDescription {
+	return adapter.ReuseDescription{
+		Retained: []string{
+			"one prepared parent branch containing the logical dataset (created before the S6 measurement by run-pilot.sh)",
+			"Neon project, branch metadata service, and managed storage service",
+		},
+		PerCycle: []string{
+			"create a new child branch from the same prepared parent; data pages are inherited through Neon branching",
+			"provision/activate a new read-write compute endpoint and request its connection URI",
+			"wait for PostgreSQL client readiness; no per-cycle pg_dump/restore is run",
+		},
+		Caveats: []string{
+			"the child branch and compute endpoint are new every cycle; only the prepared parent branch and managed service are retained",
+			"provider-side compute suspension, caches, and storage optimizations are outside EnvBench control; the ratio is descriptive and does not isolate a caching effect",
+			"the cold/warm mode label is not enforced by this adapter",
+		},
+	}
 }

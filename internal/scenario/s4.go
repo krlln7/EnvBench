@@ -6,32 +6,20 @@ import (
 
 	"envbench/internal/adapter"
 	"envbench/internal/engine"
+	"envbench/internal/metrics"
 	"envbench/internal/result"
 
 	"gopkg.in/yaml.v3"
 )
 
-type S4Result struct {
-	IsolationOK bool
-	ReferenceOK bool
-	E1Report    string
-	E2Report    string
-	RefReport   string
-}
-
 type s4Params struct {
 	MutationSQL string `yaml:"mutation_sql"`
 }
 
-func init() {
-	Register("s4", runS4)
-}
+func init() { Register("s4", runS4) }
 
-// 1) Create E1, E2
-// 2) Check isolation property (equality to etalon)
-// 3) Mutate E1
-// 4) Check E2 (not changed)
-// 5) Clear
+// S4 checks isolation, persistence across a process restart, and explicit
+// restoration of the changed logical schemas from the immutable reference.
 func runS4(ctx context.Context, e *engine.Engine, spec adapter.EnvSpec, params yaml.Node) (result.Result, error) {
 	var p s4Params
 	if err := params.Decode(&p); err != nil {
@@ -41,60 +29,109 @@ func runS4(ctx context.Context, e *engine.Engine, spec adapter.EnvSpec, params y
 		return result.Result{}, fmt.Errorf("s4: mutation_sql is required")
 	}
 
-	res := result.Result{Checks: map[string]string{}}
-
-	eRef, err := e.Reference(ctx, spec)
+	res := result.Result{Checks: map[string]string{}, Metrics: map[string]any{}}
+	ref, err := e.Reference(ctx, spec)
 	if err != nil {
-		return res, fmt.Errorf("create ref: %w", err)
+		return res, fmt.Errorf("create reference: %w", err)
 	}
-	defer e.Delete(ctx, eRef)
+	recordReference(res.Checks, ref)
+	defer e.Delete(context.Background(), ref)
 
-	e1, _, err := e.Create(ctx, spec)
+	e1, ttr1, err := e.Create(ctx, spec)
 	if err != nil {
 		return res, fmt.Errorf("create e1: %w", err)
 	}
-	defer e.Delete(ctx, e1)
-
-	e2, _, err := e.Create(ctx, spec)
+	defer func() { _ = e.Delete(context.Background(), e1) }()
+	e2, ttr2, err := e.Create(ctx, spec)
 	if err != nil {
 		return res, fmt.Errorf("create e2: %w", err)
 	}
-	defer e.Delete(ctx, e2)
+	defer e.Delete(context.Background(), e2)
 
-	rep1, err := e.Check(ctx, e1, eRef.ConnectionString)
+	res.Metrics["time_to_ready_ms_by_env"] = map[string]int64{"E1": ttr1.Milliseconds(), "E2": ttr2.Milliseconds()}
+	res.Metrics["initial_time_to_ready_ms_by_env"] = []int64{ttr1.Milliseconds(), ttr2.Milliseconds()}
+	res.Metrics["initial_state_load_time_ms_by_env"] = []int64{e1.StateLoadTime.Milliseconds(), e2.StateLoadTime.Milliseconds()}
+
+	before1, err := e.Check(ctx, e1, ref.ConnectionString)
 	if err != nil {
-		return res, err
+		return res, fmt.Errorf("check e1 before mutation: %w", err)
 	}
-	rep2, err := e.Check(ctx, e2, eRef.ConnectionString)
+	before2, err := e.Check(ctx, e2, ref.ConnectionString)
 	if err != nil {
-		return res, err
+		return res, fmt.Errorf("check e2 before mutation: %w", err)
 	}
-	res.Checks["E1_pre"] = rep1.Verdict
-	res.Checks["E2_pre"] = rep2.Verdict
-	preOK := rep1.Verdict == "equivalent" && rep2.Verdict == "equivalent"
+	recordReport(res.Checks, "E1_pre", before1)
+	recordReport(res.Checks, "E2_pre", before2)
 
 	if err := e.ExecSQL(ctx, e1.ConnectionString, p.MutationSQL); err != nil {
-		return res, fmt.Errorf("mutation: %w", err)
+		return res, fmt.Errorf("mutate e1: %w", err)
 	}
-
-	rep2After, err := e.Check(ctx, e2, eRef.ConnectionString)
+	mutated1, err := e.Check(ctx, e1, ref.ConnectionString)
 	if err != nil {
-		return res, err
+		return res, fmt.Errorf("check e1 after mutation: %w", err)
 	}
-	res.Checks["E2_post"] = rep2After.Verdict
-
-	// check etalon
-	rep1After, err := e.Check(ctx, e1, eRef.ConnectionString)
+	untouched2, err := e.Check(ctx, e2, ref.ConnectionString)
 	if err != nil {
-		return res, err
+		return res, fmt.Errorf("check e2 after mutation: %w", err)
 	}
-	res.Checks["E1_post"] = rep1After.Verdict
+	recordReport(res.Checks, "E1_mutated", mutated1)
+	recordReport(res.Checks, "E2_after_mutation", untouched2)
 
-	mutationObserved := rep1After.Verdict == "not_equivalent"
-	noLeak := rep2After.Verdict == "equivalent"
+	restartTime, err := e.Restart(ctx, e1, spec)
+	if err != nil {
+		return res, fmt.Errorf("restart e1 without recreating its storage: %w", err)
+	}
+	afterRestart1, err := e.Check(ctx, e1, ref.ConnectionString)
+	if err != nil {
+		return res, fmt.Errorf("check e1 after restart: %w", err)
+	}
+	afterRestart2, err := e.Check(ctx, e2, ref.ConnectionString)
+	if err != nil {
+		return res, fmt.Errorf("check e2 after e1 restart: %w", err)
+	}
+	recordReport(res.Checks, "E1_after_restart", afterRestart1)
+	recordReport(res.Checks, "E2_after_restart", afterRestart2)
+
+	initialOK := before1.Verdict == "equivalent" && before2.Verdict == "equivalent"
+	mutationObserved := mutated1.Verdict == "not_equivalent"
+	noLeak := untouched2.Verdict == "equivalent"
+	mutationSurvivedRestart := afterRestart1.Verdict == "not_equivalent"
+	isolationSurvivedRestart := afterRestart2.Verdict == "equivalent"
+
+	// Restarting the process must not roll back committed writes. Restore the
+	// selected logical schemas in-place only after recording that checkpoint.
+	restoreTime, err := e.RestoreFromReference(ctx, e1.ConnectionString, ref.ConnectionString, spec.Config.Timeout)
+	if err != nil {
+		return res, fmt.Errorf("restore e1 from reference without recreating environment: %w", err)
+	}
+	afterRestore1, err := e.Check(ctx, e1, ref.ConnectionString)
+	if err != nil {
+		return res, fmt.Errorf("check e1 after restore: %w", err)
+	}
+	afterRestore2, err := e.Check(ctx, e2, ref.ConnectionString)
+	if err != nil {
+		return res, fmt.Errorf("check e2 after e1 restore: %w", err)
+	}
+	recordReport(res.Checks, "E1_after_restore", afterRestore1)
+	recordReport(res.Checks, "E2_after_restore", afterRestore2)
+	restored := afterRestore1.Verdict == "equivalent"
+	secondStillIsolated := afterRestore2.Verdict == "equivalent"
+
+	res.Checks["initial_equivalence"] = fmt.Sprint(initialOK)
 	res.Checks["mutation_observed"] = fmt.Sprint(mutationObserved)
 	res.Checks["no_leak"] = fmt.Sprint(noLeak)
-	if preOK && mutationObserved && noLeak {
+	res.Checks["restart_preserved_mutation"] = fmt.Sprint(mutationSurvivedRestart)
+	res.Checks["isolation_after_restart"] = fmt.Sprint(isolationSurvivedRestart)
+	res.Checks["restore_matches_reference"] = fmt.Sprint(restored)
+	res.Checks["isolation_after_restore"] = fmt.Sprint(secondStillIsolated)
+	res.Metrics[metrics.MetricRestartTime] = restartTime.Milliseconds()
+	res.Metrics[metrics.MetricRestoreTime] = restoreTime.Milliseconds()
+	res.Metrics["restart_method"] = "restart_process_preserving_writable_database_state"
+	res.Metrics["restart_reference_verdict"] = afterRestart1.Verdict
+	res.Metrics["restore_reference_verdict"] = afterRestore1.Verdict
+	res.Metrics["restore_method"] = "in_place_logical_schema_restore_from_reference"
+
+	if initialOK && mutationObserved && noLeak && mutationSurvivedRestart && isolationSurvivedRestart && restored && secondStillIsolated {
 		res.Verdict = "admitted"
 	} else {
 		res.Verdict = "correctness_failure"

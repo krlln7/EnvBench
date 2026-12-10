@@ -18,7 +18,9 @@ import (
 	_ "envbench/internal/adapter/neon"
 
 	"envbench/internal/engine"
+	"envbench/internal/result"
 	"envbench/internal/scenario"
+	"envbench/internal/version"
 )
 
 func main() {
@@ -73,10 +75,18 @@ func run() (runErr error) {
 		return fmt.Errorf("run scenario: %w", err)
 	}
 
+	applyAdapterVersion(&res)
 	out, err := json.MarshalIndent(res, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode result: %w", err)
 	}
 	fmt.Println(string(out))
 	return nil
+}
+
+func applyAdapterVersion(res *result.Result) {
+	res.AdapterVersion = version.AdapterVersion
+	for i := range res.Runs {
+		applyAdapterVersion(&res.Runs[i])
+	}
 }

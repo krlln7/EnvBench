@@ -1,11 +1,11 @@
 id: s1-neon
 adapter: neon
 state:
-  logical_id: "clean-state-v1"
+  logical_id: "postgres17-empty-v1"
   kind: neon_branch
-  locator: ""
+  locator: "${NEON_PARENT_BRANCH_ID}"
 config:
-  db_version: "inherited-from-parent"
+  db_version: "17"
   resources: {cpu: 1, ram_gb: 4}
   mode: cold
   isolation: managed
@@ -13,4 +13,4 @@ config:
 scenario:
   name: "s1"
   params: {}
-repeats: 1
+repeats: 5
