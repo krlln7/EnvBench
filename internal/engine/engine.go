@@ -131,8 +131,8 @@ func (e *Engine) Restart(ctx context.Context, h adapter.EnvHandle, spec adapter.
 	if err := restarter.RestartEnv(ctx, h); err != nil {
 		return 0, err
 	}
-	if _, err := WaitReady(ctx, h.ConnectionString, spec.Config.Timeout); err != nil {
-		return time.Since(t0), fmt.Errorf("wait for environment after restart: %w", err)
+	if err := WaitReadyStable(ctx, h.ConnectionString, spec.Config.Timeout); err != nil {
+		return time.Since(t0), fmt.Errorf("wait for stable environment after restart: %w", err)
 	}
 	return time.Since(t0), nil
 }

@@ -25,6 +25,8 @@ FIELDS = (
     "time_to_ready_ms_by_cycle",
     "preparation_cost_ms_by_step",
     "scenario_verdict",
+    "execution_error",
+    "process_error",
     "state_verdict",
     "reference_source",
     "reference_id",
@@ -138,6 +140,8 @@ def make_rows(run_dir: Path, source_version: str) -> list[dict[str, str]]:
                         "time_to_ready_ms_by_cycle": as_text(metrics.get("time_to_ready_ms_by_cycle")),
                         "preparation_cost_ms_by_step": as_text(metrics.get("preparation_cost_ms_by_step")),
                         "scenario_verdict": as_text(run.get("verdict")),
+                        "execution_error": as_text(run.get("execution_error")) or (as_text(data.get("execution_error")) if data else ""),
+                        "process_error": read_text(run_dir / "logs" / f"{scenario}_{adapter}.log")[-4000:] if exit_code not in ("", "0") else "",
                         "state_verdict": as_text({
                             key: value for key, value in checks.items()
                             if value in ("equivalent", "not_equivalent")
@@ -191,7 +195,9 @@ def make_rows(run_dir: Path, source_version: str) -> list[dict[str, str]]:
                     "time_to_ready_ms_by_step": "",
                     "time_to_ready_ms_by_cycle": "",
                     "preparation_cost_ms_by_step": "",
-                    "scenario_verdict": "",
+                    "scenario_verdict": as_text(data.get("verdict")) if data else "",
+                    "execution_error": as_text(data.get("execution_error")) if data else "",
+                    "process_error": read_text(run_dir / "logs" / f"{scenario}_{adapter}.log")[-4000:] if exit_code not in ("", "0") else "",
                     "state_verdict": "",
                     "reference_source": "",
                     "reference_id": "",

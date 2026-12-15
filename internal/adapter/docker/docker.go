@@ -102,14 +102,19 @@ func (a *Adapter) DeleteEnv(ctx context.Context, h adapter.EnvHandle) error {
 	return nil
 }
 
-// RestartEnv restarts PostgreSQL in the same container. The writable container
-// layer is retained, so database changes survive the process restart.
 func (a *Adapter) RestartEnv(ctx context.Context, h adapter.EnvHandle) error {
 	if h.ID == "" {
 		return fmt.Errorf("Docker restart requires a container ID")
 	}
-	_, err := a.cli.ContainerRestart(ctx, h.ID, client.ContainerRestartOptions{})
-	return err
+	stopTimeout := 60
+	_, err := a.cli.ContainerRestart(ctx, h.ID, client.ContainerRestartOptions{
+		Signal:  "SIGTERM",
+		Timeout: &stopTimeout,
+	})
+	if err != nil {
+		return fmt.Errorf("restart Docker container: %w", err)
+	}
+	return nil
 }
 
 func (a *Adapter) Snapshot(ctx context.Context, h adapter.EnvHandle, id string) (adapter.StateRef, error) {

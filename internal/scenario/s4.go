@@ -77,7 +77,9 @@ func runS4(ctx context.Context, e *engine.Engine, spec adapter.EnvSpec, params y
 	recordReport(res.Checks, "E1_mutated", mutated1)
 	recordReport(res.Checks, "E2_after_mutation", untouched2)
 
+	res.Metrics["restart_method"] = restartMethod(e.Adapter.Name())
 	restartTime, err := e.Restart(ctx, e1, spec)
+	res.Metrics[metrics.MetricRestartTime] = restartTime.Milliseconds()
 	if err != nil {
 		return res, fmt.Errorf("restart e1 without recreating its storage: %w", err)
 	}
@@ -101,6 +103,7 @@ func runS4(ctx context.Context, e *engine.Engine, spec adapter.EnvSpec, params y
 	// Restarting the process must not roll back committed writes. Restore the
 	// selected logical schemas in-place only after recording that checkpoint.
 	restoreTime, err := e.RestoreFromReference(ctx, e1.ConnectionString, ref.ConnectionString, spec.Config.Timeout)
+	res.Metrics[metrics.MetricRestoreTime] = restoreTime.Milliseconds()
 	if err != nil {
 		return res, fmt.Errorf("restore e1 from reference without recreating environment: %w", err)
 	}
@@ -124,9 +127,6 @@ func runS4(ctx context.Context, e *engine.Engine, spec adapter.EnvSpec, params y
 	res.Checks["isolation_after_restart"] = fmt.Sprint(isolationSurvivedRestart)
 	res.Checks["restore_matches_reference"] = fmt.Sprint(restored)
 	res.Checks["isolation_after_restore"] = fmt.Sprint(secondStillIsolated)
-	res.Metrics[metrics.MetricRestartTime] = restartTime.Milliseconds()
-	res.Metrics[metrics.MetricRestoreTime] = restoreTime.Milliseconds()
-	res.Metrics["restart_method"] = "restart_process_preserving_writable_database_state"
 	res.Metrics["restart_reference_verdict"] = afterRestart1.Verdict
 	res.Metrics["restore_reference_verdict"] = afterRestore1.Verdict
 	res.Metrics["restore_method"] = "in_place_logical_schema_restore_from_reference"
@@ -137,4 +137,19 @@ func runS4(ctx context.Context, e *engine.Engine, spec adapter.EnvSpec, params y
 		res.Verdict = "correctness_failure"
 	}
 	return res, nil
+}
+
+// restartMethod records the adapter-specific operation used by S4. The
+// Firecracker method is deliberately a VMM power-cycle, not a guest OS reboot.
+func restartMethod(adapterName string) string {
+	switch adapterName {
+	case "docker-postgres":
+		return "docker_container_restart_sigterm_preserve_writable_layer"
+	case "firecracker":
+		return "firecracker_vmm_process_restart_same_rootfs_power_cycle"
+	case "neon-postgres-branching":
+		return "neon_compute_endpoint_restart_same_branch_wait_operations"
+	default:
+		return "adapter_specific_process_restart_preserving_storage"
+	}
 }

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
@@ -368,10 +367,15 @@ func (a *Adapter) retainVMForCleanup(id string, state *vmState) {
 	a.mu.Unlock()
 }
 
-// RestartEnv asks the guest to perform an orderly reboot, then starts a new
-// Firecracker process against the same writable rootfs clone and network.
-// The disk is never recopied or reset, so PostgreSQL data survives the reboot.
+// RestartEnv restarts the Firecracker VMM process while retaining the same
+// writable rootfs clone and TAP device. This is intentionally a VM power-cycle:
+// PostgreSQL performs WAL recovery when the guest boots again. No rootfs copy,
+// container/VM recreation, or state restore is performed here.
 func (a *Adapter) RestartEnv(ctx context.Context, h adapter.EnvHandle) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	a.mu.Lock()
 	state := a.vms[h.ID]
 	closing := a.closing
@@ -383,25 +387,15 @@ func (a *Adapter) RestartEnv(ctx context.Context, h adapter.EnvHandle) error {
 		return fmt.Errorf("Firecracker VM %q is not registered", h.ID)
 	}
 
-	apiSocket := filepath.Join(state.dir, "api.sock")
-	if err := sendCtrlAltDel(ctx, apiSocket); err != nil {
-		return fmt.Errorf("request orderly guest reboot: %w", err)
-	}
-
-	select {
-	case processErr, ok := <-state.done:
-		if ok && processErr != nil {
-			return fmt.Errorf("Firecracker exited during guest reboot: %w", processErr)
-		}
-	case <-time.After(30 * time.Second):
-		return fmt.Errorf("guest did not shut down after SendCtrlAltDel within 30 seconds")
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	// Stop only the VMM process. state.dir (including the writable rootfs),
+	// state.tap and state.guestIP are reused for the next process.
 	if err := stopVM(state); err != nil {
-		return fmt.Errorf("finish previous Firecracker process: %w", err)
+		return fmt.Errorf("stop Firecracker VMM before restart: %w; log: %s", err, readLog(state.dir))
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	restarted, err := a.startVMProcess(state.dir, state.tap, state.guestIP)
 	if err != nil {
 		if restarted != nil {
@@ -409,33 +403,12 @@ func (a *Adapter) RestartEnv(ctx context.Context, h adapter.EnvHandle) error {
 			a.vms[h.ID] = restarted
 			a.mu.Unlock()
 		}
-		return fmt.Errorf("start Firecracker with retained rootfs: %w", err)
+		return fmt.Errorf("start Firecracker with retained rootfs: %w; log: %s", err, readLog(state.dir))
 	}
+
 	a.mu.Lock()
 	a.vms[h.ID] = restarted
 	a.mu.Unlock()
-	return nil
-}
-
-func sendCtrlAltDel(ctx context.Context, socket string) error {
-	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-	}}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPut, "http://firecracker/actions", strings.NewReader(`{"action_type":"SendCtrlAltDel"}`))
-	if err != nil {
-		return err
-	}
-	request.Header.Set("Content-Type", "application/json")
-	response, err := client.Do(request)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return fmt.Errorf("Firecracker actions API returned HTTP %d", response.StatusCode)
-	}
 	return nil
 }
 

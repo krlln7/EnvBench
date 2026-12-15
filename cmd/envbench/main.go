@@ -64,23 +64,47 @@ func run() (runErr error) {
 	defer cancel()
 
 	log.Printf("starting scenario %q with adapter %q", sc.ID, sc.Adapter)
-	res, err := scenario.Run(ctx, &engine.Engine{Adapter: ad}, sc)
-	if err != nil {
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return fmt.Errorf("scenario interrupted or canceled: %w", err)
+	res, runErr := scenario.Run(ctx, &engine.Engine{Adapter: ad}, sc)
+	if runErr != nil {
+		if res.ScenarioID == "" {
+			res.ScenarioID = sc.ID
 		}
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("scenario deadline exceeded: %w", err)
+		if res.LogicalStateID == "" {
+			res.LogicalStateID = sc.State.ID
 		}
-		return fmt.Errorf("run scenario: %w", err)
+		if res.StateKind == "" {
+			res.StateKind = sc.State.Kind
+		}
+		if res.Adapter == "" {
+			res.Adapter = sc.Adapter
+		}
+		if res.Verdict == "" || res.Verdict == "admitted" {
+			res.Verdict = "execution_failure"
+		}
+		if res.ExecutionError == "" {
+			res.ExecutionError = runErr.Error()
+		}
 	}
 
 	applyAdapterVersion(&res)
-	out, err := json.MarshalIndent(res, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode result: %w", err)
+	out, marshalErr := json.MarshalIndent(res, "", "  ")
+	if marshalErr != nil {
+		if runErr != nil {
+			return fmt.Errorf("run scenario: %w (also failed to encode partial result: %v)", runErr, marshalErr)
+		}
+		return fmt.Errorf("encode result: %w", marshalErr)
 	}
 	fmt.Println(string(out))
+
+	if runErr != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return fmt.Errorf("scenario interrupted or canceled: %w", runErr)
+		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("scenario deadline exceeded: %w", runErr)
+		}
+		return fmt.Errorf("run scenario: %w", runErr)
+	}
 	return nil
 }
 

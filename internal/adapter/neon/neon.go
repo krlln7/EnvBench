@@ -207,7 +207,71 @@ func (a *Adapter) RestartEnv(ctx context.Context, h adapter.EnvHandle) error {
 		}
 	}
 	path := "/projects/" + url.PathEscape(a.projectID) + "/endpoints/" + url.PathEscape(endpointID) + "/restart"
-	return a.request(ctx, http.MethodPost, path, nil, nil)
+	var response struct {
+		Operations []operationRef `json:"operations"`
+	}
+	if err := a.request(ctx, http.MethodPost, path, nil, &response); err != nil {
+		return fmt.Errorf("request Neon endpoint restart: %w", err)
+	}
+	return a.waitForRestartOperations(ctx, response.Operations)
+}
+
+type operationRef struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	Error  string `json:"error"`
+}
+
+func (a *Adapter) waitForRestartOperations(ctx context.Context, operations []operationRef) error {
+	// The Neon restart endpoint may return two operation records (suspend and
+	// start). Wait for each unique operation to finish before probing PostgreSQL.
+	seen := make(map[string]struct{}, len(operations))
+	for _, operation := range operations {
+		operationID := strings.TrimSpace(operation.ID)
+		if operationID == "" {
+			continue
+		}
+		if _, exists := seen[operationID]; exists {
+			continue
+		}
+		seen[operationID] = struct{}{}
+		if err := a.waitForOperation(ctx, operationID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *Adapter) waitForOperation(ctx context.Context, operationID string) error {
+	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+
+	path := "/projects/" + url.PathEscape(a.projectID) + "/operations/" + url.PathEscape(operationID)
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	lastStatus := ""
+
+	for {
+		var response struct {
+			Operation operationRef `json:"operation"`
+		}
+		if err := a.request(waitCtx, http.MethodGet, path, nil, &response); err != nil {
+			return fmt.Errorf("read Neon restart operation %s: %w", operationID, err)
+		}
+		lastStatus = strings.ToLower(strings.TrimSpace(response.Operation.Status))
+		switch lastStatus {
+		case "finished", "skipped":
+			return nil
+		case "failed", "error", "cancelled":
+			return fmt.Errorf("Neon restart operation %s ended with status %q: %s", operationID, lastStatus, response.Operation.Error)
+		}
+
+		select {
+		case <-waitCtx.Done():
+			return fmt.Errorf("wait for Neon restart operation %s (last status %q): %w", operationID, lastStatus, waitCtx.Err())
+		case <-ticker.C:
+		}
+	}
 }
 
 func (a *Adapter) readWriteEndpointID(ctx context.Context, branchID string) (string, error) {
